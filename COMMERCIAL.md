@@ -1,23 +1,9 @@
-# Commercial Licensing
+# Licensing
 
-GyroRank is dual-licensed.
+GyroRank is licensed under the MIT License. See [LICENSE](LICENSE).
 
-- **Non-commercial / research / evaluation / non-production** → AGPLv3 (see LICENSE and LICENSE-AGPL).
-- **Commercial / production / embedding / SaaS / redistribution as product** → requires a paid proprietary commercial license.
+No commercial license is needed or offered. Use, modification, embedding, hosting and redistribution, including in commercial products, are allowed under the MIT terms, as long as the copyright and permission notice are kept.
 
-## What the commercial grant covers
+The earlier AGPLv3 + paid commercial dual license has been replaced by MIT. Copies obtained earlier were received under the terms in force at that time; those terms are not changed by this file.
 
-- Closed-source embedding and distribution
-- Production deployment and SaaS without AGPL source-disclosure obligations
-- Optional priority support and limited warranty/indemnity (terms in signed agreement)
-
-## How to obtain a grant
-
-Contact the copyright holder:
-
-- GitHub: [@HeywoodGeblomi](https://github.com/HeywoodGeblomi)
-- Request subject: `GyroRank commercial license request`
-
-Pricing and terms are provided on request. No public self-serve checkout is attached to this repository.
-
-Until a written commercial grant is issued, AGPLv3 governs all use.
+Third-party code is covered in [NOTICE](NOTICE).
