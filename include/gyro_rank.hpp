@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Heywood Geblomi
-// Dual licensed: AGPLv3 (non-commercial) or Commercial License (see LICENSE)
+// SPDX-License-Identifier: MIT
 
 /**
  * @file gyro_rank.hpp

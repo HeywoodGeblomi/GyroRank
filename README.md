@@ -38,16 +38,11 @@ No Lyapunov. No trading alpha. No χ. No second algebraic substrate. No claim of
 
 ## License
 
-**Dual licensed.**
-
-- Non-commercial / research / evaluation / non-production → [AGPLv3](LICENSE-AGPL)
-- Commercial / production / embedding / SaaS / redistribution as product → requires a [paid proprietary Commercial License](LICENSE-COMMERCIAL)
-
-See [LICENSE](LICENSE) and [COMMERCIAL.md](COMMERCIAL.md).
-
-Until a commercial grant is issued in writing, AGPLv3 governs all use.
+Licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
 Copyright (c) 2026 Heywood Geblomi.
+
+The earlier AGPLv3 + paid commercial dual license has been replaced by MIT (see [COMMERCIAL.md](COMMERCIAL.md)). Third-party notes are in [NOTICE](NOTICE).
 
 ## Credits
 
