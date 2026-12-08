@@ -24,7 +24,7 @@ GyroRank / Fenwick use **lower-is-better** weak dominance:
 q dominates p  iff  q.x ≤ p.x ∧ q.y ≤ p.y ∧ (q.x < p.x ∨ q.y < p.y)
 ```
 
-Identical coordinates do not dominate each other → same layer (matches Fenwick equal-x batch behaviour).
+Identical coordinates do not dominate each other → same layer. The default Fenwick path batches identical `(x, y)` pairs and implements this formula (`weak_dominance_lower`). `DominanceRule::GyroCodeV1` keeps the older equal-x batch, in which same x and a strictly smaller y does not dominate.
 
 ## Input / output contract — **unpermute**
 

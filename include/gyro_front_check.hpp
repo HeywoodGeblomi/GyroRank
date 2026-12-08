@@ -6,26 +6,26 @@
  * @brief Independent checker for a GyroRank undominated-front certificate.
  *
  * Does not include gyro_rank.hpp and does not recompute layer ranks.
- * Rule id gyro_code_v1, the relation execute_gyro_rank implements:
+ * check_front dispatches on the dominance rule id.
  *
- *   M == 1:  q dominates p  iff  q.x < p.x          (column 0)
- *   M >= 2:  q dominates p  iff  q.x < p.x && q.y <= p.y
- *            (columns 0 and 1; later columns ignored)
- *
- * Equal x does not dominate. Identical rows do not dominate each other.
- * Comparisons are exact IEEE ==, <, and <=, the same operators the ranker
- * uses, including ±Inf. NaN is rejected: it is not a strict weak order, so
- * the ranker's sort does not define a front.
+ * weak_dominance_lower (default, shared with PrymGyroSort's symmetric rule):
+ *   M >= 2: q dominates p iff q.x <= p.x && q.y <= p.y && (q.x < p.x || q.y < p.y)
+ *   The front sweep sorts by (x, y) and folds y into the running minimum
+ *   only after an identical (x, y) group has been tested. Same x with a
+ *   strictly smaller y therefore dominates.
+ * gyro_code_v1 (legacy equal-x batch):
+ *   M >= 2: q dominates p iff q.x < p.x && q.y <= p.y
+ *   The front sweep sorts by x and folds y only after the whole equal-x
+ *   group has been tested. Same x does not dominate.
+ * Both, M == 1: q dominates p iff q.x < p.x (column 0).
+ * Identical rows do not dominate each other. Later columns are ignored.
+ * Comparisons are exact IEEE ==, <, and <=, including ±Inf. NaN is rejected.
  *
  * Complexity of check_front, n points:
  *   - partition and witness predicates: O(n)
  *   - undominated-front half: O(n log n) for M >= 2, O(n) for M == 1
- *
- * The M >= 2 front half sorts by x and tracks the minimum y among rows with
- * strictly smaller x (an equal-x group is folded in only after that group
- * has been tested). A front row p is dominated iff that minimum is <= p.y.
- * That is the predicate above, checked directly. It is not a Fenwick layer
- * ranking and it is not the O(n^2) oracle used in tests.
+ * The sweep is a direct check of the selected predicate, not a Fenwick
+ * layer ranking and not the O(n^2) oracle used in tests.
  */
 
 #pragma once
@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ios>
 #include <istream>
 #include <ostream>
@@ -45,7 +46,10 @@ namespace gyro_check {
 
 inline constexpr const char* kCertMagic = "gyro_front_cert";
 inline constexpr int kCertVersion = 1;
-inline constexpr const char* kDominanceRule = "gyro_code_v1";
+inline constexpr const char* kRuleWeakDominanceLower = "weak_dominance_lower";
+inline constexpr const char* kRuleGyroCodeV1 = "gyro_code_v1";
+// Default rule written by emitters. gyro_code_v1 stays a distinct legacy id.
+inline constexpr const char* kDominanceRule = kRuleWeakDominanceLower;
 
 struct CheckResult {
     bool accept = false;
@@ -55,6 +59,7 @@ struct CheckResult {
 struct ParsedCertificate {
     uint32_t n = 0;
     uint32_t m = 0;
+    std::string rule;
     std::vector<uint32_t> front;
     std::vector<uint32_t> dropped;
     std::vector<uint32_t> witness;
@@ -90,8 +95,18 @@ inline CheckResult reject_result(std::string reason) {
     return r;
 }
 
-inline bool dominates_gyro_code_v1(const double* matrix, uint32_t m,
-                                   uint32_t q, uint32_t p) {
+inline bool rule_is_known(const char* rule) {
+    return rule != nullptr &&
+           (std::strcmp(rule, kRuleWeakDominanceLower) == 0 ||
+            std::strcmp(rule, kRuleGyroCodeV1) == 0);
+}
+
+inline bool rule_is_gyro_code_v1(const char* rule) {
+    return rule != nullptr && std::strcmp(rule, kRuleGyroCodeV1) == 0;
+}
+
+inline bool dominates_rule(const char* rule, const double* matrix, uint32_t m,
+                           uint32_t q, uint32_t p) {
     if (m <= 1) {
         return matrix[static_cast<size_t>(q) * m] < matrix[static_cast<size_t>(p) * m];
     }
@@ -99,7 +114,8 @@ inline bool dominates_gyro_code_v1(const double* matrix, uint32_t m,
     const double qy = matrix[static_cast<size_t>(q) * m + 1];
     const double px = matrix[static_cast<size_t>(p) * m + 0];
     const double py = matrix[static_cast<size_t>(p) * m + 1];
-    return qx < px && qy <= py;
+    if (rule_is_gyro_code_v1(rule)) return qx < px && qy <= py;
+    return qx <= px && qy <= py && (qx < px || qy < py);
 }
 
 /**
@@ -116,7 +132,9 @@ inline CheckResult check_front(const double* matrix,
                                uint32_t front_n,
                                const uint32_t* dropped,
                                const uint32_t* witness,
-                               uint32_t dropped_n) {
+                               uint32_t dropped_n,
+                               const char* rule_id = kRuleWeakDominanceLower) {
+    if (!rule_is_known(rule_id)) return reject_result("dominance rule is not recognized");
     if (n == 0) {
         const uint64_t cover0 =
             static_cast<uint64_t>(front_n) + static_cast<uint64_t>(dropped_n);
@@ -174,7 +192,7 @@ inline CheckResult check_front(const double* matrix,
             return reject_result("witness: index out of range for dropped point " +
                                  std::to_string(d));
         }
-        if (!dominates_gyro_code_v1(matrix, m, w, d)) {
+        if (!dominates_rule(rule_id, matrix, m, w, d)) {
             return reject_result("witness: " + std::to_string(w) + " does not dominate " +
                                  std::to_string(d));
         }
@@ -199,24 +217,39 @@ inline CheckResult check_front(const double* matrix,
         return accept_result();
     }
 
-    // Direct O(n log n) check of "no front row is dominated by any input row".
+    // Direct O(n log n) check. gyro_code_v1 sorts by x and defers the running
+    // minimum until the equal-x group is finished. weak_dominance_lower sorts
+    // by (x, y) and defers it until the identical (x, y) group is finished.
+    const bool legacy = rule_is_gyro_code_v1(rule_id);
     std::vector<uint32_t> order(n);
     for (uint32_t i = 0; i < n; ++i) order[i] = i;
     std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
-        double ax = matrix[static_cast<size_t>(a) * m];
-        double bx = matrix[static_cast<size_t>(b) * m];
+        const double ax = matrix[static_cast<size_t>(a) * m];
+        const double bx = matrix[static_cast<size_t>(b) * m];
         if (ax != bx) return ax < bx;
+        if (!legacy) {
+            const double ay = matrix[static_cast<size_t>(a) * m + 1];
+            const double by = matrix[static_cast<size_t>(b) * m + 1];
+            if (ay != by) return ay < by;
+        }
         return a < b;
     });
 
-    bool seen_smaller_x = false;
+    bool seen_prev = false;
     double min_y = 0.0;
     uint32_t i = 0;
     while (i < n) {
-        uint32_t j = i;
-        double x0 = matrix[static_cast<size_t>(order[i]) * m];
-        while (j < n && matrix[static_cast<size_t>(order[j]) * m] == x0) ++j;
-        if (seen_smaller_x) {
+        uint32_t j = i + 1;
+        const double x0 = matrix[static_cast<size_t>(order[i]) * m];
+        const double y0 = matrix[static_cast<size_t>(order[i]) * m + 1];
+        if (legacy) {
+            while (j < n && matrix[static_cast<size_t>(order[j]) * m] == x0) ++j;
+        } else {
+            while (j < n
+                   && matrix[static_cast<size_t>(order[j]) * m] == x0
+                   && matrix[static_cast<size_t>(order[j]) * m + 1] == y0) ++j;
+        }
+        if (seen_prev) {
             for (uint32_t k = i; k < j; ++k) {
                 uint32_t idx = order[k];
                 double y = matrix[static_cast<size_t>(idx) * m + 1];
@@ -227,8 +260,8 @@ inline CheckResult check_front(const double* matrix,
         }
         for (uint32_t k = i; k < j; ++k) {
             double y = matrix[static_cast<size_t>(order[k]) * m + 1];
-            if (!seen_smaller_x || y < min_y) min_y = y;
-            seen_smaller_x = true;
+            if (!seen_prev || y < min_y) min_y = y;
+            seen_prev = true;
         }
         i = j;
     }
@@ -248,7 +281,8 @@ inline CheckResult check_table(const PointTable& table, const ParsedCertificate&
                        static_cast<uint32_t>(cert.front.size()),
                        cert.dropped.empty() ? nullptr : cert.dropped.data(),
                        cert.witness.empty() ? nullptr : cert.witness.data(),
-                       static_cast<uint32_t>(cert.dropped.size()));
+                       static_cast<uint32_t>(cert.dropped.size()),
+                       cert.rule.c_str());
 }
 
 inline bool write_certificate(std::ostream& out,
@@ -256,10 +290,12 @@ inline bool write_certificate(std::ostream& out,
                               uint32_t m,
                               const std::vector<uint32_t>& front,
                               const std::vector<uint32_t>& dropped,
-                              const std::vector<uint32_t>& witness) {
+                              const std::vector<uint32_t>& witness,
+                              const char* rule = kRuleWeakDominanceLower) {
     if (dropped.size() != witness.size()) return false;
+    if (!rule_is_known(rule)) return false;
     out << kCertMagic << ' ' << kCertVersion << '\n';
-    out << "dominance " << kDominanceRule << '\n';
+    out << "dominance " << rule << '\n';
     out << "n " << n << '\n';
     out << "m " << m << '\n';
     out << "front " << front.size();
@@ -304,10 +340,11 @@ inline ParseOutcome parse_certificate(std::istream& in) {
         return out;
     }
     if (!need_kw("dominance")) return out;
-    if (!(in >> tok) || tok != kDominanceRule) {
-        out.reason = "bad certificate format: dominance rule is not gyro_code_v1";
+    if (!(in >> tok) || !rule_is_known(tok.c_str())) {
+        out.reason = "bad certificate format: dominance rule is not weak_dominance_lower or gyro_code_v1";
         return out;
     }
+    out.cert.rule = tok;
     if (!need_kw("n")) return out;
     if (!need_u32(out.cert.n, "n")) return out;
     if (!need_kw("m")) return out;
