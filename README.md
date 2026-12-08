@@ -1,5 +1,7 @@
 # GyroRank
 
+Current version: **0.3.0**. Release notes are in [CHANGELOG.md](CHANGELOG.md).
+
 Given a table of points and numeric objectives, this repository is a single C++ header that assigns exact 2-D weak-dominance ranks with a Fenwick tree (one objective is ordinary layer rank; two or more objectives use the first two columns).
 
 ### Quickstart
