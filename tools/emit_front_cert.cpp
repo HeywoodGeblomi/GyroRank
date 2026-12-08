@@ -1,5 +1,5 @@
 /**
- * Emit a gyro_code_v1 front certificate for a points file.
+ * Emit a weak_dominance_lower front certificate for a points file.
  *
  *   emit_front_cert points.txt cert.txt
  *
@@ -53,7 +53,8 @@ int main(int argc, char** argv) {
         std::cerr << "cannot write certificate file\n";
         return 2;
     }
-    if (!gyro_check::write_certificate(out, cert.n, cert.m, cert.front, cert.dropped, cert.witness)) {
+    if (!gyro_check::write_certificate(out, cert.n, cert.m, cert.front, cert.dropped, cert.witness,
+                                      gyro::dominance_rule_id(cert.rule))) {
         std::cerr << "cannot write certificate file\n";
         return 2;
     }

@@ -49,25 +49,29 @@ gyro::execute_gyro_rank(matrix.data(), n, m, ranks.data(), dom.data());
 
 ## Front certificate (opt-in)
 
-`execute_gyro_rank` takes an optional `FrontCertificate*`. Leave it null (the default) and the rank and `dom_out` arrays are unchanged. Pass a pointer and, after the usual write, the call fills a certificate of the rank-1 front under the relation the ranker actually implements (`gyro_code_v1`):
+`execute_gyro_rank` takes an optional `FrontCertificate*`. Leave it null and the rank and `dom_out` arrays are whatever the active dominance rule writes. The default rule is `weak_dominance_lower`. Pass `DominanceRule::GyroCodeV1` to rank and certify with the legacy equal-x batch instead.
 
 ```
-M = 1:   q dominates p  iff  q.x < p.x
-M >= 2:  q dominates p  iff  q.x < p.x && q.y <= p.y
+weak_dominance_lower, M = 1:  q dominates p  iff  q.x < p.x
+weak_dominance_lower, M ≥ 2:  q dominates p  iff  q.x ≤ p.x && q.y ≤ p.y
+                               && (q.x < p.x || q.y < p.y)
+gyro_code_v1, M ≥ 2:           q dominates p  iff  q.x < p.x && q.y ≤ p.y
 ```
 
-Columns past the second are ignored. The witness for a dropped row is the dominating row with the greatest original index. The checker accepts any one witness that dominates that row.
+Columns past the second are ignored. Identical points do not dominate each other. The witness for a dropped row is the dominating row with the greatest original index. The checker accepts any one witness that dominates that row under the certificate's rule id.
 
 ```cpp
 gyro::FrontCertificate cert;
 gyro::execute_gyro_rank(matrix.data(), n, m, ranks.data(), dom.data(), false, &cert);
+gyro::execute_gyro_rank(matrix.data(), n, m, ranks.data(), dom.data(), false, &cert,
+                        gyro::DominanceRule::GyroCodeV1);
 ```
 
-Text form (`include/gyro_front_check.hpp`):
+Text form (`include/gyro_front_check.hpp`). `dominance` is `weak_dominance_lower` or `gyro_code_v1`:
 
 ```
 gyro_front_cert 1
-dominance gyro_code_v1
+dominance weak_dominance_lower
 n <n>
 m <m>
 front <count> <id>...
@@ -78,7 +82,7 @@ dropped <count>
 
 Ids are row indices into the same matrix `ranks_out` uses. `points.txt` is `<n> <m>` followed by `n*m` doubles, row-major.
 
-The checker is a separate header and program. It does not include `gyro_rank.hpp`. Witness checks are O(n). The claim that every front row is undominated is a direct check: O(n) minimum for M = 1, and an O(n log n) sort-by-x plus a running minimum y over strictly smaller x for M ≥ 2 (an equal-x group updates that minimum only after the group is tested). The test oracle is a separate O(n²) scan; the checker does not use it.
+The checker is a separate header and program. It does not include `gyro_rank.hpp`. `check_front` dispatches on the rule id. Witness checks are O(n). The claim that every front row is undominated is a direct check: O(n) minimum for M = 1, and an O(n log n) sweep for M ≥ 2. `gyro_code_v1` sorts by x and updates the running minimum y only after each equal-x group. `weak_dominance_lower` sorts by (x, y) and updates that minimum only after each identical (x, y) group. The test oracle is a separate O(n²) scan; the checker does not use it.
 
 ```bash
 g++ -O2 -std=c++17 -Iinclude tools/emit_front_cert.cpp -o emit_front_cert
@@ -93,7 +97,7 @@ g++ -O2 -std=c++17 -Iinclude tests/front_cert.cpp -o front_cert_test && ./front_
 
 `n = 0` is an empty certificate. `m = 0` with `n > 0` is the ranker's no-op and produces no certificate.
 
-PrymGyroSort seals a front by hashing the full int32 rank vector (`identity_sha256` in `report.json`). This certificate does not carry that hash. The hash recommits to layer ranks from the same family of algorithm, which is what the checker is built to avoid trusting, and the kernel vendored in PrymGyroSort batches identical `(x, y)` pairs. This header still batches by equal x, so a same-x, strictly smaller y is undominated here and dominated there. The symmetric formula in `docs/GYR-AXX-001-Track1.md` includes that same-x case; `gyro_code_v1` follows the code. A shared rule id would be the interop point; the hash is not.
+PrymGyroSort seals a front by hashing the full int32 rank vector (`identity_sha256` in `report.json`). This certificate does not carry that hash. The shared rule id is `weak_dominance_lower`: symmetric weak dominance, lower-is-better on both axes, the relation named in PrymGyroSort's ranking note and score-contract sense. Their kernel batches identical `(x, y)` pairs; this default does the same. `gyro_code_v1` stays the legacy equal-x batch and is still accepted by the checker under that id. A certificate tagged with any other id is rejected.
 
 `check_front` exits 0 on accept, 1 on reject, and 2 on usage or I/O errors.
 

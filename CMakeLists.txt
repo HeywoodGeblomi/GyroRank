@@ -52,9 +52,20 @@ else()
     target_compile_options(check_front PRIVATE -O2 -Wall -Wextra)
 endif()
 
+add_executable(gyro_rank_dominance_accept tests/dominance_accept.cpp)
+target_link_libraries(gyro_rank_dominance_accept PRIVATE gyro_rank)
+target_compile_definitions(gyro_rank_dominance_accept PRIVATE
+    PRYM_BOOK_CSV="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/prym_book.csv")
+if(MSVC)
+    target_compile_options(gyro_rank_dominance_accept PRIVATE /O2 /W4)
+else()
+    target_compile_options(gyro_rank_dominance_accept PRIVATE -O2 -Wall -Wextra)
+endif()
+
 enable_testing()
 add_test(NAME identity COMMAND gyro_rank_identity)
 add_test(NAME front_cert COMMAND gyro_rank_front_cert)
+add_test(NAME dominance_accept COMMAND gyro_rank_dominance_accept)
 
 include(GNUInstallDirs)
 install(TARGETS gyro_rank EXPORT GyroRankTargets)

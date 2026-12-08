@@ -8,11 +8,12 @@
  * property-test framework in this repo; the harness samples fixed edges and
  * random matrices against that oracle.
  *
- * Tie locked here, matching exact_rank_2d_fenwick (equal-x batch, inclusive
- * y prefix) rather than the symmetric formula in docs/GYR-AXX-001-Track1.md
- * and rather than PrymGyroSort's identical-(x, y) batch:
- *   same x, strictly smaller y  -> does NOT dominate
+ * Default rule is weak_dominance_lower (identical (x, y) batches):
+ *   same x, strictly smaller y  -> dominates
  *   smaller x, equal y          -> dominates
+ *   identical (x, y)            -> neither dominates
+ * gyro_code_v1 remains reachable and is checked on the other side of the
+ * same-x case. The O(n^2) oracle below is the symmetric predicate.
  */
 
 #include "gyro_rank.hpp"
@@ -56,7 +57,8 @@ struct Ranked {
     bool with_cert = false;
 };
 
-static Ranked run_rank(const std::vector<double>& mat, uint32_t n, uint32_t m, bool with_cert) {
+static Ranked run_rank(const std::vector<double>& mat, uint32_t n, uint32_t m, bool with_cert,
+                       gyro::DominanceRule rule = gyro::DominanceRule::WeakDominanceLower) {
     Ranked r;
     r.with_cert = with_cert;
     r.ranks.assign(n, 7);
@@ -69,9 +71,9 @@ static Ranked run_rank(const std::vector<double>& mat, uint32_t n, uint32_t m, b
     int32_t* ranks = r.ranks.empty() ? nullptr : r.ranks.data();
     int32_t* dom = r.dom.empty() ? nullptr : r.dom.data();
     if (with_cert) {
-        gyro::execute_gyro_rank(data_of(mat), n, m, ranks, dom, false, &r.cert);
+        gyro::execute_gyro_rank(data_of(mat), n, m, ranks, dom, false, &r.cert, rule);
     } else {
-        gyro::execute_gyro_rank(data_of(mat), n, m, ranks, dom, false);
+        gyro::execute_gyro_rank(data_of(mat), n, m, ranks, dom, false, nullptr, rule);
     }
     return r;
 }
@@ -85,7 +87,8 @@ static gyro_check::CheckResult check_cert(const std::vector<double>& mat,
                                           uint32_t m,
                                           const std::vector<uint32_t>& front,
                                           const std::vector<uint32_t>& dropped,
-                                          const std::vector<uint32_t>& witness) {
+                                          const std::vector<uint32_t>& witness,
+                                          const char* rule = gyro_check::kRuleWeakDominanceLower) {
     return gyro_check::check_front(data_of(mat),
                                    n,
                                    m,
@@ -93,7 +96,8 @@ static gyro_check::CheckResult check_cert(const std::vector<double>& mat,
                                    static_cast<uint32_t>(front.size()),
                                    dropped.empty() ? nullptr : dropped.data(),
                                    witness.empty() ? nullptr : witness.data(),
-                                   static_cast<uint32_t>(dropped.size()));
+                                   static_cast<uint32_t>(dropped.size()),
+                                   rule);
 }
 
 static bool oracle_dominates(const std::vector<double>& mat, uint32_t m, uint32_t q, uint32_t p) {
@@ -103,7 +107,7 @@ static bool oracle_dominates(const std::vector<double>& mat, uint32_t m, uint32_
     const double qy = mat[static_cast<size_t>(q) * m + 1];
     const double px = mat[static_cast<size_t>(p) * m + 0];
     const double py = mat[static_cast<size_t>(p) * m + 1];
-    return qx < px && qy <= py;
+    return qx <= px && qy <= py && (qx < px || qy < py);
 }
 
 static bool ids_partition(uint32_t n,
@@ -208,26 +212,44 @@ int main() {
     {
         std::vector<double> mat = row_major({{2, 2}, {0, 1}, {1, 1}, {0, 3}, {1, 0}});
         Ranked on = run_rank(mat, 5, 2, true);
-        bool shape = on.cert.front == std::vector<uint32_t>({1, 3, 4}) &&
-                     on.cert.dropped == std::vector<uint32_t>({0, 2}) &&
-                     on.cert.witness == std::vector<uint32_t>({4, 1});
-        report("hand_2d_canonical_witnesses", shape && on.cert.produced);
+        // Was {1,3,4} / dropped {0,2} witnesses {4,1} under gyro_code_v1.
+        // Index 3 shares x with index 1 and has a strictly larger y, so it leaves the front.
+        bool shape = on.cert.front == std::vector<uint32_t>({1, 4}) &&
+                     on.cert.dropped == std::vector<uint32_t>({0, 2, 3}) &&
+                     on.cert.witness == std::vector<uint32_t>({4, 4, 1}) &&
+                     on.ranks == std::vector<int32_t>({3, 1, 2, 2, 1});
+        report("hand_2d_canonical_witnesses", shape && on.cert.produced &&
+               on.cert.rule == gyro::DominanceRule::WeakDominanceLower);
         expect_matches_oracle("hand_2d_oracle", mat, 5, 2);
     }
 
     {
         std::vector<double> mat = row_major({{0, 5}, {0, 1}});
-        Ranked on = run_rank(mat, 2, 2, true);
-        bool both = on.cert.front == std::vector<uint32_t>({0, 1}) && on.cert.dropped.empty();
-        bool ranks = on.ranks[0] == 1 && on.ranks[1] == 1;
-        auto good = check_cert(mat, 2, 2, on.cert.front, on.cert.dropped, on.cert.witness);
-        report("equal_x_smaller_y_both_on_front", both && ranks && good.accept, good.reason);
-        std::vector<uint32_t> front = {1};
-        std::vector<uint32_t> dropped = {0};
-        std::vector<uint32_t> witness = {1};
-        auto bad = check_cert(mat, 2, 2, front, dropped, witness);
-        report("equal_x_false_witness_rejected", !bad.accept && bad.reason.find("does not dominate") != std::string::npos,
-               bad.reason);
+        Ranked neu = run_rank(mat, 2, 2, true);
+        bool shape = neu.cert.front == std::vector<uint32_t>({1}) &&
+                     neu.cert.dropped == std::vector<uint32_t>({0}) &&
+                     neu.cert.witness == std::vector<uint32_t>({1}) &&
+                     neu.ranks == std::vector<int32_t>({2, 1});
+        auto good = check_cert(mat, 2, 2, neu.cert.front, neu.cert.dropped, neu.cert.witness,
+                               gyro_check::kRuleWeakDominanceLower);
+        auto as_v1 = check_cert(mat, 2, 2, neu.cert.front, neu.cert.dropped, neu.cert.witness,
+                                gyro_check::kRuleGyroCodeV1);
+        report("equal_x_smaller_y_dominates", shape && good.accept, good.reason);
+        report("equal_x_new_cert_rejected_under_v1",
+               !as_v1.accept && as_v1.reason.find("does not dominate") != std::string::npos,
+               as_v1.reason);
+
+        Ranked old = run_rank(mat, 2, 2, true, gyro::DominanceRule::GyroCodeV1);
+        bool legacy = old.ranks == std::vector<int32_t>({1, 1}) &&
+                      old.cert.front == std::vector<uint32_t>({0, 1}) && old.cert.dropped.empty();
+        auto v1_ok = check_cert(mat, 2, 2, old.cert.front, old.cert.dropped, old.cert.witness,
+                                gyro_check::kRuleGyroCodeV1);
+        auto v1_as_new = check_cert(mat, 2, 2, old.cert.front, old.cert.dropped, old.cert.witness,
+                                    gyro_check::kRuleWeakDominanceLower);
+        report("equal_x_legacy_v1_both_on_front", legacy && v1_ok.accept, v1_ok.reason);
+        report("equal_x_v1_cert_rejected_under_new_rule",
+               !v1_as_new.accept && v1_as_new.reason.find("is dominated") != std::string::npos,
+               v1_as_new.reason);
     }
 
     {
@@ -241,16 +263,35 @@ int main() {
     }
 
     {
+        // Identical pair stays tied; the worse y at that x is dominated; a later
+        // point with a smaller y is not dominated by the tied pair.
+        std::vector<double> mat = row_major({{0, 1}, {0, 1}, {0, 2}, {1, 0}});
+        Ranked on = run_rank(mat, 4, 2, true);
+        bool shape = on.ranks == std::vector<int32_t>({1, 1, 2, 1}) &&
+                     on.cert.front == std::vector<uint32_t>({0, 1, 3}) &&
+                     on.cert.dropped == std::vector<uint32_t>({2}) &&
+                     on.cert.witness == std::vector<uint32_t>({1});
+        report("mixed_identical_pair_and_worse_y", shape);
+        expect_matches_oracle("mixed_identical_oracle", mat, 4, 2);
+    }
+
+    {
         std::vector<double> mat = row_major({{1, 0}, {1, 1}, {1, 2}, {1, 3}, {1, 4}});
         Ranked on = run_rank(mat, 5, 2, true);
-        report("equal_x_fan_all_on_front", on.cert.dropped.empty() && on.cert.front.size() == 5);
-        std::vector<uint32_t> front = {0, 1, 2, 3};
-        std::vector<uint32_t> dropped = {4};
-        std::vector<uint32_t> witness = {0};
-        auto bad = check_cert(mat, 5, 2, front, dropped, witness);
-        report("equal_x_fan_tampered_witness_rejected",
-               !bad.accept && bad.reason.find("does not dominate") != std::string::npos,
-               bad.reason);
+        bool chain = on.ranks == std::vector<int32_t>({1, 2, 3, 4, 5}) &&
+                     on.cert.front == std::vector<uint32_t>({0}) &&
+                     on.cert.dropped == std::vector<uint32_t>({1, 2, 3, 4}) &&
+                     on.cert.witness == std::vector<uint32_t>({0, 1, 2, 3});
+        auto good = check_cert(mat, 5, 2, on.cert.front, on.cert.dropped, on.cert.witness);
+        report("equal_x_fan_layers", chain && good.accept, good.reason);
+        Ranked old = run_rank(mat, 5, 2, true, gyro::DominanceRule::GyroCodeV1);
+        report("equal_x_fan_legacy_all_rank_1",
+               old.ranks == std::vector<int32_t>({1, 1, 1, 1, 1}) && old.cert.dropped.empty());
+        auto v1_rejects_chain = check_cert(mat, 5, 2, on.cert.front, on.cert.dropped, on.cert.witness,
+                                           gyro_check::kRuleGyroCodeV1);
+        report("equal_x_fan_new_cert_rejected_under_v1",
+               !v1_rejects_chain.accept && v1_rejects_chain.reason.find("does not dominate") != std::string::npos,
+               v1_rejects_chain.reason);
     }
 
     {
@@ -335,8 +376,11 @@ int main() {
     {
         std::vector<double> mat = {-0.0, 1.0, 0.0, 2.0};
         Ranked on = run_rank(mat, 2, 2, true);
-        report("negative_zero_same_x_both_front",
-               on.cert.front.size() == 2 && on.cert.dropped.empty() && on.ranks[0] == 1 && on.ranks[1] == 1);
+        report("negative_zero_same_x_smaller_y_dominates",
+               on.ranks == std::vector<int32_t>({1, 2}) &&
+                   on.cert.front == std::vector<uint32_t>({0}) &&
+                   on.cert.dropped == std::vector<uint32_t>({1}) &&
+                   on.cert.witness == std::vector<uint32_t>({0}));
         expect_matches_oracle("negative_zero_oracle", mat, 2, 2);
     }
 
@@ -440,7 +484,8 @@ int main() {
         auto parsed = gyro_check::parse_certificate(ss);
         bool round = wrote && parsed.ok && parsed.cert.front == on.cert.front &&
                      parsed.cert.dropped == on.cert.dropped && parsed.cert.witness == on.cert.witness &&
-                     parsed.cert.n == 4 && parsed.cert.m == 2;
+                     parsed.cert.n == 4 && parsed.cert.m == 2 &&
+                     parsed.cert.rule == gyro_check::kRuleWeakDominanceLower;
         gyro_check::PointTable table;
         table.n = 4;
         table.m = 2;

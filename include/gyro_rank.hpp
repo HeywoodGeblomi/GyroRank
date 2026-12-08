@@ -9,10 +9,11 @@
  * M <= 1 uses rank_1d. M >= 2 uses the first two objectives.
  * There is no controller. A selector that cannot change ranks is not a part.
  *
- * Opt-in: pass a FrontCertificate* to execute_gyro_rank to record the rank-1
- * front and one dominator index per other row (gyro_code_v1). A null pointer
- * leaves ranks and dom_out exactly as before. The checker lives in
- * gyro_front_check.hpp and does not include this header.
+ * Default dominance is weak_dominance_lower: identical (x, y) batches, the
+ * symmetric lower-is-better rule. Pass DominanceRule::GyroCodeV1 for the
+ * legacy equal-x batch (gyro_code_v1). A null FrontCertificate* leaves the
+ * rank write as the usual path. The checker lives in gyro_front_check.hpp
+ * and does not include this header.
  *
  * Build: g++ -O3 -std=c++17 -Iinclude examples/demo.cpp -o demo
  * Optional: place pdqsort.h on the include path.
@@ -114,8 +115,44 @@ inline void compress_column(const double* matrix, uint32_t n, uint32_t m,
     max_rank = r;
 }
 
+/**
+ * weak_dominance_lower (default): batch identical (x, y) pairs.
+ *   q dominates p iff q.x <= p.x && q.y <= p.y && (q.x < p.x || q.y < p.y).
+ *   Same x and a strictly smaller y dominates. Identical points do not.
+ * gyro_code_v1: batch the whole equal-x group before inserting it.
+ *   q dominates p iff q.x < p.x && q.y <= p.y.
+ *   Same x does not dominate, even when y is strictly smaller.
+ * Both use an inclusive y prefix, so a strictly smaller x with equal y dominates.
+ * M == 1 is rank_1d either way (q dominates p iff q.x < p.x).
+ */
+enum class DominanceRule : uint8_t {
+    WeakDominanceLower = 0,
+    GyroCodeV1 = 1,
+};
+
+inline const char* dominance_rule_id(DominanceRule rule) {
+    return rule == DominanceRule::GyroCodeV1 ? "gyro_code_v1" : "weak_dominance_lower";
+}
+
+inline uint32_t dominance_batch_end(const double* matrix, uint32_t m,
+                                    const std::vector<uint32_t>& order,
+                                    uint32_t n, uint32_t i, DominanceRule rule) {
+    const double x0 = matrix[static_cast<size_t>(order[i]) * m];
+    const double y0 = matrix[static_cast<size_t>(order[i]) * m + 1];
+    uint32_t j = i + 1;
+    if (rule == DominanceRule::GyroCodeV1) {
+        while (j < n && matrix[static_cast<size_t>(order[j]) * m] == x0) ++j;
+    } else {
+        while (j < n
+               && matrix[static_cast<size_t>(order[j]) * m] == x0
+               && matrix[static_cast<size_t>(order[j]) * m + 1] == y0) ++j;
+    }
+    return j;
+}
+
 inline void exact_rank_2d_fenwick(const double* matrix, uint32_t n, uint32_t m,
-                                  int32_t* ranks_out, int32_t* dom_out = nullptr) {
+                                  int32_t* ranks_out, int32_t* dom_out = nullptr,
+                                  DominanceRule rule = DominanceRule::WeakDominanceLower) {
     if (n == 0) return;
     std::fill(ranks_out, ranks_out + n, 1);
     if (dom_out) std::fill(dom_out, dom_out + n, 0);
@@ -140,11 +177,13 @@ inline void exact_rank_2d_fenwick(const double* matrix, uint32_t n, uint32_t m,
     FenwickMax fenwick(max_y + 2);
     FenwickSum fenwick_cnt(max_y + 2);
 
+    // weak_dominance_lower flushes when (x, y) changes, so a same-x,
+    // strictly smaller y is inserted before the next y is queried.
+    // gyro_code_v1 flushes only when x changes, so that pair never meets.
+    // Identical (x, y) rows stay in one batch and do not see each other.
     uint32_t i = 0;
     while (i < n) {
-        uint32_t j = i;
-        double x0 = matrix[order[i] * m + 0];
-        while (j < n && matrix[order[j] * m + 0] == x0) ++j;
+        uint32_t j = dominance_batch_end(matrix, m, order, n, i, rule);
 
         for (uint32_t k = i; k < j; ++k) {
             uint32_t idx = order[k];
@@ -190,30 +229,21 @@ inline void rank_1d(const double* matrix, uint32_t n, uint32_t m,
 }
 
 /**
- * Opt-in undominated-front certificate (rule id gyro_code_v1).
+ * Opt-in undominated-front certificate.
  *
- * Dominance is the relation the ranker implements, lower-is-better:
- *
- *   M >= 2, columns 0 and 1 only:
- *     q dominates p  iff  q.x < p.x && q.y <= p.y
- *   M == 1, column 0 only:
- *     q dominates p  iff  q.x < p.x
- *
- * exact_rank_2d_fenwick queries an entire equal-x batch before inserting it,
- * so qx == px does not dominate even when qy < py. Equal y with a strictly
- * smaller x does dominate (the Fenwick prefix on y is inclusive). Identical
- * rows do not dominate each other. The front is the set of rank-1 rows.
+ * rule selects the relation, default weak_dominance_lower. The front is the
+ * set of rank-1 rows under that relation. Canonical witness: the dominating
+ * row with the greatest original index. The checker accepts any one witness
+ * that truly dominates under the certificate's rule id.
  *
  * dom_out is not a witness. On the M == 1 path it is filled with zeros for
  * every row, including rows whose rank is greater than 1.
- *
- * Canonical witness, when several points dominate p: the greatest original
- * index. The checker accepts any one witness that truly dominates p.
  * Columns past the second are ignored, matching the ranker.
  *
- * This is not the PrymGyroSort identity seal. That seal is sha256 of the
- * full int32 rank vector, and the kernel vendored there batches identical
- * (x, y) pairs, so same-x / strictly-better-y dominance differs.
+ * This certificate does not carry the PrymGyroSort identity_sha256. That hash
+ * recommits to a full rank vector. weak_dominance_lower is the shared rule
+ * id for the symmetric relation both kernels implement when (x, y) pairs are
+ * batched. gyro_code_v1 remains the legacy equal-x batch.
  *
  * n == 0 yields a produced empty certificate. m == 0 and n > 0 is the
  * ranker no-op (ranks are not written); produced stays false.
@@ -221,6 +251,7 @@ inline void rank_1d(const double* matrix, uint32_t n, uint32_t m,
 struct FrontCertificate {
     uint32_t n = 0;
     uint32_t m = 0;
+    DominanceRule rule = DominanceRule::WeakDominanceLower;
     bool produced = false;
     std::vector<uint32_t> front;    // original indices, ascending
     std::vector<uint32_t> dropped;  // original indices, ascending
@@ -229,6 +260,7 @@ struct FrontCertificate {
     void clear() {
         n = 0;
         m = 0;
+        rule = DominanceRule::WeakDominanceLower;
         produced = false;
         front.clear();
         dropped.clear();
@@ -282,7 +314,7 @@ inline void certify_front_1d(const double* matrix, uint32_t n, uint32_t m,
 }
 
 inline void certify_front_2d(const double* matrix, uint32_t n, uint32_t m,
-                             FrontCertificate& cert) {
+                             DominanceRule rule, FrontCertificate& cert) {
     std::vector<uint32_t> y_rank;
     uint32_t max_y = 0;
     compress_column(matrix, n, m, 1, y_rank, max_y);
@@ -322,13 +354,10 @@ inline void certify_front_2d(const double* matrix, uint32_t n, uint32_t m,
     std::vector<uint8_t> on_front(n, 0);
     std::vector<uint32_t> wit_of(n, n);
 
-    // Equal-x batch, matching exact_rank_2d_fenwick: query the whole group
-    // against strictly smaller x, then insert the group.
+    // Same batch boundary as exact_rank_2d_fenwick for this rule.
     uint32_t i = 0;
     while (i < n) {
-        uint32_t j = i;
-        double x0 = matrix[order[i] * m + 0];
-        while (j < n && matrix[order[j] * m + 0] == x0) ++j;
+        uint32_t j = dominance_batch_end(matrix, m, order, n, i, rule);
         for (uint32_t k = i; k < j; ++k) {
             uint32_t idx = order[k];
             uint32_t found = wit.prefix_max(static_cast<int32_t>(y_rank[idx]));
@@ -352,10 +381,11 @@ inline void certify_front_2d(const double* matrix, uint32_t n, uint32_t m,
 }
 
 inline void build_front_certificate(const double* matrix, uint32_t n, uint32_t m,
-                                    FrontCertificate& cert) {
+                                    DominanceRule rule, FrontCertificate& cert) {
     cert.clear();
     cert.n = n;
     cert.m = m;
+    cert.rule = rule;
     if (n == 0) {
         cert.produced = true;
         return;
@@ -366,7 +396,7 @@ inline void build_front_certificate(const double* matrix, uint32_t n, uint32_t m
     }
     cert.produced = true;
     if (m <= 1) certify_front_1d(matrix, n, m, cert);
-    else certify_front_2d(matrix, n, m, cert);
+    else certify_front_2d(matrix, n, m, rule, cert);
 }
 
 } // namespace detail
@@ -377,19 +407,20 @@ inline void execute_gyro_rank(const double* matrix_in,
                               int32_t* ranks_out,
                               int32_t* dom_out = nullptr,
                               bool /*memory_pressure*/ = false,
-                              FrontCertificate* cert = nullptr) {
+                              FrontCertificate* cert = nullptr,
+                              DominanceRule rule = DominanceRule::WeakDominanceLower) {
     if (n == 0 || m == 0) {
-        if (cert) detail::build_front_certificate(matrix_in, n, m, *cert);
+        if (cert) detail::build_front_certificate(matrix_in, n, m, rule, *cert);
         return;
     }
     if (m <= 1) {
         rank_1d(matrix_in, n, m, ranks_out);
         if (dom_out) std::fill(dom_out, dom_out + n, 0);
-        if (cert) detail::build_front_certificate(matrix_in, n, m, *cert);
+        if (cert) detail::build_front_certificate(matrix_in, n, m, rule, *cert);
         return;
     }
-    exact_rank_2d_fenwick(matrix_in, n, m, ranks_out, dom_out);
-    if (cert) detail::build_front_certificate(matrix_in, n, m, *cert);
+    exact_rank_2d_fenwick(matrix_in, n, m, ranks_out, dom_out, rule);
+    if (cert) detail::build_front_certificate(matrix_in, n, m, rule, *cert);
 }
 
 } // namespace gyro
