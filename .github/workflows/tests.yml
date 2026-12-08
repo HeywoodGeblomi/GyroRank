@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure
+        env:
+          CXX: g++
+        run: cmake -S . -B build
+
+      - name: Build
+        id: build
+        run: cmake --build build --parallel
+
+      # housing_tie is the next step, so a tie-handling drift fails on its own.
+      - name: Run test suite
+        run: ctest --test-dir build --output-on-failure --no-tests=error -E '^housing_tie$'
+
+      - name: Housing parity drift check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          echo "46ebf512a8b6f169ff3de79dd51fafd33b27d6152a9cfed6297d0324d8418216  tests/fixtures/housing_10k_capped.csv" | sha256sum -c -
+          ./build/gyro_rank_housing_tie
