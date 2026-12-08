@@ -67,6 +67,17 @@ add_test(NAME identity COMMAND gyro_rank_identity)
 add_test(NAME front_cert COMMAND gyro_rank_front_cert)
 add_test(NAME dominance_accept COMMAND gyro_rank_dominance_accept)
 
+add_executable(gyro_rank_housing_tie tests/housing_tie.cpp)
+target_link_libraries(gyro_rank_housing_tie PRIVATE gyro_rank)
+target_compile_definitions(gyro_rank_housing_tie PRIVATE
+    HOUSING_CSV="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/housing_10k_capped.csv")
+if(MSVC)
+    target_compile_options(gyro_rank_housing_tie PRIVATE /O2 /W4)
+else()
+    target_compile_options(gyro_rank_housing_tie PRIVATE -O2 -Wall -Wextra)
+endif()
+add_test(NAME housing_tie COMMAND gyro_rank_housing_tie)
+
 include(GNUInstallDirs)
 install(TARGETS gyro_rank EXPORT GyroRankTargets)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
