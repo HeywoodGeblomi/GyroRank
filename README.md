@@ -101,6 +101,8 @@ PrymGyroSort seals a front by hashing the full int32 rank vector (`identity_sha2
 
 `check_front` exits 0 on accept, 1 on reject, and 2 on usage or I/O errors.
 
+`tests/fixtures/housing_10k_capped.csv` is the capped California housing slice from PrymGyroSort `docs/stranger/SOURCE.md` (sha256 `46ebf512…`, 10000 rows, both columns higher-is-better). Row `i` is id `H` plus five digits. Under `weak_dominance_lower` the rank-1 front has 31 ids and identity `22cc811f…`. Under `gyro_code_v1` that front also contains `H01566`. `tests/housing_tie.cpp` pins both fronts, the weak-rule hash, and the checker accepting the emitted certificate only under `weak_dominance_lower`.
+
 ## Complexity
 
 | M | Path      | Time       | Aux space | Notes |
